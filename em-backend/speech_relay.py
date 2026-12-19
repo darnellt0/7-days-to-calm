@@ -10,6 +10,7 @@ import contextlib
 from dataclasses import dataclass
 import json
 import os
+import re
 import secrets
 import time
 
@@ -19,6 +20,24 @@ import websockets
 VOICE = "DoEstgRs2aKZVhKhJhnx"
 MODEL = "eleven_turbo_v2_5"
 SETTINGS = {"speed": 0.94, "stability": 0.30, "similarity_boost": 0.85}
+THEMES = ("Arrive", "Longer Exhale", "Body Scan", "Label Thoughts",
+          "Box Breathing", "Open Awareness", "Integration")
+
+
+def wants_closing(transcript):
+    # Only explicit finish requests. Silence during meditation is intentional.
+    text = " ".join(transcript.lower().replace("’", "'").split())
+    return bool(re.search(
+        r"(?:^|[.!?] )(?:(?:okay|thanks|thank you)[, ]+)?"
+        r"(?:(?:i'm|i am) ready to |let's |please |can we |could we |i want to )"
+        r"(?:finish|end|close|wrap up)(?: (?:the |this |my |our )?(?:practice|session|meditation|day|it))?"
+        r"(?: now)?(?: please)?(?:[.!?,]|$)", text))
+
+
+def closing_message(day):
+    return (f"As we close Day {day} of 7 Days to Calm, {THEMES[day - 1]}, "
+            "take a moment to notice how you feel. When you're ready, end the call "
+            f"and select Complete Day {day} on the page.")
 
 
 @dataclass
@@ -153,11 +172,14 @@ async def relay(browser, upstream_url, day, origin):
 
         async def receive():
             nonlocal playback_id
+            closing_requested = False
             async for raw in upstream:
                 event = json.loads(raw)
                 kind = event.get("type")
                 if kind == "audio":
                     continue
+                if kind == "user_transcript":
+                    closing_requested = wants_closing(event["user_transcription_event"]["user_transcript"])
                 if kind == "conversation_initiation_metadata":
                     event["conversation_initiation_metadata_event"]["agent_output_audio_format"] = "pcm_16000"
                 if kind == "interruption":
@@ -165,11 +187,18 @@ async def relay(browser, upstream_url, day, origin):
                     # Our audio can arrive at different times from discarded native audio.
                     # Use our sequence so the SDK drops old audio, never the next reply.
                     event["interruption_event"]["event_id"] = playback_id
-                await send(event)
                 if kind == "agent_response":
                     text = event["agent_response_event"]["agent_response"]
                     if not isinstance(text, str) or len(text) > 12000:
                         raise ValueError("Invalid agent response")
+                    if not any(char.isalnum() for char in text):
+                        if not closing_requested:
+                            continue
+                        text = closing_message(day)
+                        event["agent_response_event"]["agent_response"] = text
+                    closing_requested = False
+                await send(event)
+                if kind == "agent_response":
                     playback_id += 1
                     pending.put_nowait((text, playback_id))
 

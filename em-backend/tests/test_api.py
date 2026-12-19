@@ -13,6 +13,7 @@ class ApiTests(unittest.TestCase):
         self.client = TestClient(main.app)
     def tearDown(self):
         self.env.stop()
+    @patch.dict(os.environ, {'VOICE_PLAYBACK_MODE': 'native'})
     def test_signing_sdk_contract(self):
         url = 'wss://api.elevenlabs.io/v1/convai/conversation?conversation_signature=test'
         with patch.object(main, 'ElevenLabs') as sdk:

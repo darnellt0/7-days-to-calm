@@ -117,7 +117,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             await stream.aclose()
         self.assertEqual(history, ['completed-turn'])
 
-    async def exercise(self, fail=False):
+    async def exercise(self, fail=False, closing=False):
         closed = asyncio.Event()
         ready = asyncio.Event()
         sent, forwarded, spoken = [], [], []
@@ -148,7 +148,12 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                 yield json.dumps({'type': 'conversation_initiation_metadata',
                     'conversation_initiation_metadata_event': {'agent_output_audio_format': 'ulaw_8000'}})
                 yield json.dumps({'type': 'audio', 'audio_event': {'event_id': 9, 'audio_base_64': 'NATIVE'}})
-                yield json.dumps({'type': 'agent_response', 'agent_response_event': {'agent_response': 'Day three. Breathe gently.'}})
+                if closing:
+                    yield json.dumps({'type': 'agent_response', 'agent_response_event': {'agent_response': '…'}})
+                    yield json.dumps({'type': 'user_transcript', 'user_transcription_event': {
+                        'user_transcript': 'I am ready to finish. Please remind me which day this is.'}})
+                yield json.dumps({'type': 'agent_response', 'agent_response_event': {
+                    'agent_response': '...' if closing else 'Day three. Breathe gently.'}})
                 await closed.wait()
 
         async def synth(text, previous, request_ids):
@@ -165,7 +170,14 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(relay.relay(Browser(), 'wss://provider', 3, 'https://app'), 2)
         self.assertEqual(forwarded[0]['dynamic_variables']['challenge_day'], 3)
         self.assertNotIn('conversation_config_override', forwarded[0])
-        self.assertEqual(spoken, ['Day three. Breathe gently.'])
+        if closing:
+            self.assertEqual(len(spoken), 1)
+            self.assertIn('Body Scan', spoken[0])
+            self.assertIn('Complete Day 3', spoken[0])
+            self.assertEqual([e['agent_response_event']['agent_response'] for e in sent
+                              if e['type'] == 'agent_response'], spoken)
+        else:
+            self.assertEqual(spoken, ['Day three. Breathe gently.'])
         audio = [x['audio_event']['audio_base_64'] for x in sent if x['type'] == 'audio']
         self.assertNotIn('NATIVE', audio)
         if not fail:
@@ -174,6 +186,15 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_provider_audio_replaced_and_context_preserved(self):
         await self.exercise()
+
+    async def test_silent_pause_then_punctuation_only_closing(self):
+        await self.exercise(closing=True)
+
+    def test_finish_intent(self):
+        for phrase in ["Let's close now.", "I'm ready to finish.", "Please end this practice."]:
+            self.assertTrue(relay.wants_closing(phrase))
+        for phrase in ["I'm not ready to finish.", "Please close my eyes.", "Can we keep going?"]:
+            self.assertFalse(relay.wants_closing(phrase))
 
     async def test_tts_failure_never_falls_back_to_wrong_voice(self):
         await self.exercise(fail=True)
