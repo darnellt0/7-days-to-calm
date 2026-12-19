@@ -51,6 +51,7 @@ def missing_env():
 def health():
     missing = missing_env()
     return {'status': 'healthy', 'ready': not missing, 'timestamp': now(),
+            'revision': os.getenv('RENDER_GIT_COMMIT', '')[:7],
             'agent_configured': bool(agent_id()),
             'api_key_configured': 'ELEVENLABS_API_KEY' not in missing, 'missing_env': missing}
 

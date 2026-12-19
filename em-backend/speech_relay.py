@@ -110,6 +110,7 @@ async def relay(browser, upstream_url, day, origin):
     send_lock = asyncio.Lock()
     current_speech = None
     playback_id = 0
+    audible_until = 0.0
     previous_text = ""
     request_ids = []
     pending = asyncio.Queue(maxsize=4)
@@ -119,7 +120,8 @@ async def relay(browser, upstream_url, day, origin):
             await browser.send_json(event)
 
     async def cancel_speech():
-        nonlocal current_speech
+        nonlocal current_speech, audible_until
+        audible_until = 0.0
         while not pending.empty():
             pending.get_nowait()
         task = current_speech
@@ -131,10 +133,12 @@ async def relay(browser, upstream_url, day, origin):
                 current_speech = None
 
     async def speak(text, event_id):
-        nonlocal previous_text
+        nonlocal previous_text, audible_until
         async for chunk in synthesize(text, previous_text, request_ids):
             await send({"type": "audio", "audio_event": {
                 "audio_base_64": base64.b64encode(chunk).decode(), "event_id": event_id}})
+            # Mono 16-bit PCM at 16 kHz can arrive far faster than real time.
+            audible_until = max(time.monotonic(), audible_until) + len(chunk) / 32000
         previous_text = text
 
     async def playback():
@@ -151,6 +155,14 @@ async def relay(browser, upstream_url, day, origin):
                 current_speech = None
 
     async with websockets.connect(upstream_url, origin=origin, max_size=8 * 1024 * 1024) as upstream:
+        async def keep_listening():
+            # Native speech and Turbo have different durations. Don't start the
+            # provider's silence countdown while the listener still hears Turbo.
+            while True:
+                await asyncio.sleep(4)
+                if time.monotonic() < audible_until:
+                    await upstream.send('{"type":"user_activity"}')
+
         async def listen():
             initial = True
             while True:
@@ -202,7 +214,7 @@ async def relay(browser, upstream_url, day, origin):
                     playback_id += 1
                     pending.put_nowait((text, playback_id))
 
-        tasks = [asyncio.create_task(fn()) for fn in (listen, receive, playback)]
+        tasks = [asyncio.create_task(fn()) for fn in (listen, receive, playback, keep_listening)]
         try:
             done, _ = await asyncio.wait(tasks, timeout=600, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
